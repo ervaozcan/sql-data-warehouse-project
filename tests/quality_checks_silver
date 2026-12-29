@@ -1,0 +1,308 @@
+/*
+===============================================================================
+Quality Checks: Silver Layer
+===============================================================================
+Script Purpose:
+    Silver katmanına aktarılan verilerin kalitesini, doğruluğunu,
+    tutarlılığını ve standartlara uygunluğunu kontrol etmek.
+
+Gerçekleştirilen Kontroller:
+    - Tekrarlanan kayıtların kontrol edilmesi.
+    - NULL değerlerin kontrol edilmesi.
+    - Gereksiz boşlukların kontrol edilmesi.
+    - Veri standardizasyonunun kontrol edilmesi.
+    - Tarih bilgilerinin tutarlılığının kontrol edilmesi.
+    - Satış tutarı, miktar ve fiyat bilgilerinin kontrol edilmesi.
+    - Negatif ve geçersiz değerlerin kontrol edilmesi.
+
+Not:
+    Hatalı kayıtları arayan sorguların 0 kayıt döndürmesi beklenir.
+    DISTINCT sorgularında standart değerlerin görülmesi beklenir.
+    Eksik tarih bilgileri iş kurallarına göre değerlendirilmelidir.
+===============================================================================
+*/
+
+USE DataWarehouse;
+GO
+
+-- ============================================================================
+-- 1. CRM CUSTOMER INFO
+-- Tablo: silver.crm_cust_info
+-- ============================================================================
+
+-- Kontrol 1: Duplicate Customer ID
+-- Aynı müşteri ID'sine sahip birden fazla kayıt olup olmadığını
+-- kontrol ediyoruz.
+-- ROW_NUMBER işleminin sonucunu doğruluyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT
+    cst_id,
+    COUNT(*) AS duplicate_count
+FROM silver.crm_cust_info
+GROUP BY cst_id
+HAVING COUNT(*) > 1;
+
+
+-- Kontrol 2: NULL Customer ID
+-- Müşteri ID'si NULL olan kayıtları kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM silver.crm_cust_info
+WHERE cst_id IS NULL;
+
+
+-- Kontrol 3: Unwanted Spaces
+-- Müşteri adı ve soyadında başta veya sonda
+-- gereksiz boşluk kalıp kalmadığını kontrol ediyoruz.
+-- TRIM işleminin sonucunu doğruluyoruz.
+-- DATALENGTH ile orijinal ve temizlenmiş değerlerin
+-- byte uzunluklarını karşılaştırıyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM silver.crm_cust_info
+WHERE DATALENGTH(cst_firstname) != DATALENGTH(TRIM(cst_firstname))
+   OR DATALENGTH(cst_lastname) != DATALENGTH(TRIM(cst_lastname));
+
+
+-- Kontrol 4: Gender Standardization
+-- Cinsiyet bilgilerinin standartlaştırıldığını kontrol ediyoruz.
+-- Beklenen değerler: Male, Female, n/a.
+
+SELECT DISTINCT
+    cst_gndr
+FROM silver.crm_cust_info;
+
+
+-- Kontrol 5: Marital Status Standardization
+-- Medeni durum bilgilerinin standartlaştırıldığını kontrol ediyoruz.
+-- Beklenen değerler: Single, Married, n/a.
+
+SELECT DISTINCT
+    cst_marital_status
+FROM silver.crm_cust_info;
+
+
+
+-- ============================================================================
+-- 2. CRM PRODUCT INFO
+-- Tablo: silver.crm_prd_info
+-- ============================================================================
+
+-- Kontrol 6: Invalid Product Dates
+-- Ürün bitiş tarihinin başlangıç tarihinden önce olup
+-- olmadığını kontrol ediyoruz.
+-- LEAD ve DATEADD işlemlerinin tarih tutarlılığını inceliyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM silver.crm_prd_info
+WHERE prd_end_dt < prd_start_dt;
+
+
+-- Kontrol 7: NULL or Negative Product Cost
+-- Ürün maliyetlerinde NULL veya negatif değer olup
+-- olmadığını kontrol ediyoruz.
+-- ISNULL işleminin sonucunu da doğruluyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM silver.crm_prd_info
+WHERE prd_cost IS NULL
+   OR prd_cost < 0;
+
+
+-- Kontrol 8: Product Line Standardization
+-- Ürün gruplarının standartlaştırıldığını kontrol ediyoruz.
+-- Beklenen değerler:
+-- Mountain, Road, Other Sales, Touring, n/a.
+
+SELECT DISTINCT
+    prd_line
+FROM silver.crm_prd_info;
+
+
+
+-- ============================================================================
+-- 3. CRM SALES DETAILS
+-- Tablo: silver.crm_sales_details
+-- ============================================================================
+
+-- Kontrol 9: Sales Consistency
+-- Satış tutarının miktar ve birim fiyat ile
+-- tutarlı olup olmadığını kontrol ediyoruz.
+--
+-- İş kuralı:
+-- Sales = Quantity * Price
+--
+-- Satış tutarı, miktar ve birim fiyat bilgilerindeki
+-- NULL, sıfır ve negatif değerleri de kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM silver.crm_sales_details
+WHERE sls_sales != sls_quantity * sls_price
+   OR sls_sales IS NULL
+   OR sls_quantity IS NULL
+   OR sls_price IS NULL
+   OR sls_sales <= 0
+   OR sls_quantity <= 0
+   OR sls_price <= 0;
+
+
+-- Kontrol 10: Invalid Sales Date Order
+-- Sipariş tarihinin gönderim tarihinden veya
+-- planlanan teslimat tarihinden sonra olup olmadığını
+-- kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM silver.crm_sales_details
+WHERE sls_order_dt > sls_ship_dt
+   OR sls_order_dt > sls_due_dt;
+
+
+-- Kontrol 11: Missing Sales Dates
+-- Tarih dönüşümleri sonrasında NULL olan
+-- sipariş, gönderim ve teslimat tarihlerini inceliyoruz.
+-- NULL değerler varsa iş kurallarına göre değerlendiriyoruz.
+
+SELECT *
+FROM silver.crm_sales_details
+WHERE sls_order_dt IS NULL
+   OR sls_ship_dt IS NULL
+   OR sls_due_dt IS NULL;
+
+
+
+-- ============================================================================
+-- 4. ERP CUSTOMER AZ12
+-- Tablo: silver.erp_cust_az12
+-- ============================================================================
+
+-- Kontrol 12: Invalid Birth Dates
+-- Gelecekteki doğum tarihlerini kontrol ediyoruz.
+-- Doğum tarihi mevcut tarihten büyük olmamalıdır.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM silver.erp_cust_az12
+WHERE bdate > GETDATE();
+
+
+-- Kontrol 13: Gender Standardization
+-- ERP sistemindeki cinsiyet bilgilerinin
+-- standartlaştırıldığını kontrol ediyoruz.
+-- CRM ve ERP sistemlerinde ortak bir format kullanılmalıdır.
+-- Beklenen değerler: Male, Female, n/a.
+
+SELECT DISTINCT
+    gen
+FROM silver.erp_cust_az12;
+
+
+
+-- ============================================================================
+-- 5. ERP LOCATION
+-- Tablo: silver.erp_loc_a101
+-- ============================================================================
+
+-- Kontrol 14: Country Standardization
+-- Ülke bilgilerinin standartlaştırıldığını kontrol ediyoruz.
+-- DE, US ve USA gibi kısaltmaların tam ülke isimlerine
+-- dönüştürülmüş olması gerekiyor.
+-- Eksik ve boş değerler 'n/a' olarak belirlenmelidir.
+
+SELECT DISTINCT
+    cntry
+FROM silver.erp_loc_a101
+ORDER BY cntry;
+
+
+
+-- ============================================================================
+-- 6. ERP PRODUCT CATEGORY
+-- Tablo: silver.erp_px_cat_g1v2
+-- ============================================================================
+
+-- Kontrol 15: Duplicate or NULL Category ID
+-- Ürün kategori ID'lerinde tekrarlanan veya NULL
+-- değerlerin olup olmadığını kontrol ediyoruz.
+-- Gold katmanında JOIN işlemleri sırasında
+-- kayıtların çoğalmaması için bu kontrol önemlidir.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT
+    id,
+    COUNT(*) AS duplicate_count
+FROM silver.erp_px_cat_g1v2
+GROUP BY id
+HAVING COUNT(*) > 1
+    OR id IS NULL;
+
+
+/*
+===============================================================================
+END OF SILVER LAYER QUALITY CHECKS
+===============================================================================
+*/
+
+
+/*
+===============================================================================
+SILVER LAYER - DATA QUALITY CHECK RESULTS
+===============================================================================
+
+Kontrol Sonuçları:
+
+    - Tekrarlanan müşteri ID'si bulunmamaktadır.
+    - NULL müşteri ID'si bulunmamaktadır.
+    - Müşteri isimlerindeki gereksiz boşluklar temizlenmiştir.
+    - Cinsiyet ve medeni durum bilgileri standartlaştırılmıştır.
+    - Negatif veya NULL ürün maliyeti bulunmamaktadır.
+    - Kontrol edilen ürün tarihleri tutarlıdır.
+    - Satış tutarı, miktar ve birim fiyat bilgileri tutarlıdır.
+    - Gelecekteki doğum tarihleri temizlenmiştir.
+    - Ülke bilgileri standartlaştırılmıştır.
+    - Tekrarlanan veya NULL kategori ID'si bulunmamaktadır.
+
+Tespit Edilen Veri Kalitesi Problemi:
+
+    Tablo  : silver.crm_sales_details
+    Sütun  : sls_order_dt
+
+    Toplam kayıt sayısı       : 60398
+    NULL sipariş tarihi       : 19
+    NULL gönderim tarihi      : 0
+    NULL teslimat tarihi      : 0
+    Eksik sipariş tarihi oranı: %0.0315
+
+Problemin Kaynağı:
+
+    Bronze katmanında geçersiz sipariş tarihleri
+    0 olarak tutulmaktadır.
+
+Uygulanan Çözüm:
+
+    Geçersiz tarih değerleri Silver katmanında
+    NULL olarak saklanmıştır.
+
+Alınan Karar:
+
+    Gerçek sipariş tarihleri bilinmediği için tahmini
+    tarih üretilmemiştir.
+
+    Satış verilerinin kaybolmaması için ilgili kayıtlar
+    silinmemiş ve NULL tarih ile korunmuştur.
+
+Sonuç:
+
+    Uygulanan veri kalitesi kontrolleri tamamlanmıştır.
+    Tespit edilen eksik tarih problemi dokümante edilmiştir.
+    Gold katmanında veri entegrasyonu ve modelleme
+    çalışmalarına geçilebilir.
+
+===============================================================================
+*/
