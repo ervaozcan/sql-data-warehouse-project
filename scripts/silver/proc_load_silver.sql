@@ -27,7 +27,7 @@ Kullanım:
 ===============================================================================
 */
 
-CREATE OR ALTER PROCEDURE silve r.load_silver AS
+CREATE OR ALTER PROCEDURE silver.load_silver AS
 BEGIN
 
     -- Tablo bazında ve tüm yükleme sürecinde geçen süreyi
