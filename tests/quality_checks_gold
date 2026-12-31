@@ -1,0 +1,254 @@
+/*
+===============================================================================
+Quality Checks: Gold Layer
+===============================================================================
+
+Script Purpose:
+    Gold katmanındaki veri modelinin doğruluğunu,
+    anahtarların benzersizliğini ve tablolar arasındaki
+    ilişkilerin tutarlılığını kontrol etmek.
+
+Gerçekleştirilen Kontroller:
+    - Surrogate Key Uniqueness
+    - Business Key Uniqueness
+    - Data Completeness
+    - Data Standardization
+    - Referential Integrity
+    - Record Count Comparison
+    - Data Reconciliation
+
+===============================================================================
+*/
+
+USE DataWarehouse;
+GO
+
+
+-- ============================================================================
+-- 1. DIMENSION CUSTOMERS
+-- ============================================================================
+
+-- Kontrol 1: Customer Key Uniqueness
+-- Yapay müşteri anahtarlarının benzersizliğini kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT
+    customer_key,
+    COUNT(*) AS duplicate_count
+FROM gold.dim_customers
+GROUP BY customer_key
+HAVING COUNT(*) > 1
+    OR customer_key IS NULL;
+
+
+-- Kontrol 2: Customer ID Uniqueness
+-- JOIN işlemleri sonucunda müşteri kayıtlarının
+-- çoğalıp çoğalmadığını kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT
+    customer_id,
+    COUNT(*) AS duplicate_count
+FROM gold.dim_customers
+GROUP BY customer_id
+HAVING COUNT(*) > 1
+    OR customer_id IS NULL;
+
+
+-- Kontrol 3: Missing Customer Information
+-- Eksik doğum tarihi ve ülke bilgilerinin sayısını kontrol ediyoruz.
+--
+-- Data Quality Findings:
+-- Toplam 18484 müşteri bulunmaktadır.
+-- 17 müşterinin doğum tarihi NULL değerindedir.
+-- 16 müşterinin gelecekteki doğum tarihleri Silver katmanında
+-- geçersiz olduğu için NULL olarak belirlenmiştir.
+-- 1 müşterinin ERP sisteminde karşılığı bulunmamaktadır.
+-- Gerçek doğum tarihleri bilinmediği için NULL değerler korunmuştur.
+--
+-- Mevcut veri setinde beklenen sonuç:
+-- null_birthdates = 17
+-- null_countries = 0
+
+SELECT
+    COUNT(*) AS total_customers,
+    COUNT(*) - COUNT(birthdate) AS null_birthdates,
+    COUNT(*) - COUNT(country) AS null_countries
+FROM gold.dim_customers;
+
+
+-- Kontrol 4: Gender Standardization
+-- CRM ve ERP birleştirmesi sonrasında oluşan
+-- cinsiyet bilgilerinin standartlara uygunluğunu kontrol ediyoruz.
+-- Beklenen değerler: Male, Female, n/a.
+
+SELECT DISTINCT gender
+FROM gold.dim_customers;
+
+
+
+-- ============================================================================
+-- 2. DIMENSION PRODUCTS
+-- ============================================================================
+
+-- Kontrol 5: Product Key Uniqueness
+-- Yapay ürün anahtarlarının benzersizliğini kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT
+    product_key,
+    COUNT(*) AS duplicate_count
+FROM gold.dim_products
+GROUP BY product_key
+HAVING COUNT(*) > 1
+    OR product_key IS NULL;
+
+
+-- Kontrol 6: Product Number Uniqueness
+-- Her güncel ürünün yalnızca bir kayda sahip
+-- olup olmadığını kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT
+    product_number,
+    COUNT(*) AS duplicate_count
+FROM gold.dim_products
+GROUP BY product_number
+HAVING COUNT(*) > 1
+    OR product_number IS NULL;
+
+
+-- Kontrol 7: Missing Product Categories
+-- ERP kategori tablosuyla eşleşmeyen veya
+-- kategori bilgisi eksik olan ürünleri kontrol ediyoruz.
+--
+-- Data Quality Findings:
+-- 7 pedal ürününün kategori bilgisi NULL olarak tespit edilmiştir.
+--
+-- Root Cause:
+-- CRM sistemindeki CO_PE kategori kodu,
+-- ERP sisteminde CO_PD olarak tanımlanmıştır.
+--
+-- Solution:
+-- Silver Stored Procedure içerisinde CASE WHEN kullanılarak
+-- CO_PE kodu CO_PD olarak standartlaştırılmıştır.
+-- Bronze katmanındaki orijinal veriler korunmuştur.
+-- Yeniden yükleme sonrasında 7 ürünün eşleşmesi doğrulanmıştır.
+--
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT *
+FROM gold.dim_products
+WHERE category IS NULL
+   OR subcategory IS NULL;
+
+
+
+-- ============================================================================
+-- 3. FACT SALES
+-- ============================================================================
+
+-- Kontrol 8: Referential Integrity
+-- Her satış kaydının müşteri ve ürün Dimension
+-- View'larında karşılığı olup olmadığını kontrol ediyoruz.
+-- Beklenen sonuç: 0 kayıt.
+
+SELECT f.*
+FROM gold.fact_sales f
+LEFT JOIN gold.dim_customers c
+    ON c.customer_key = f.customer_key
+LEFT JOIN gold.dim_products p
+    ON p.product_key = f.product_key
+WHERE p.product_key IS NULL
+   OR c.customer_key IS NULL;
+
+
+
+-- ============================================================================
+-- 4. SILVER VS GOLD RECONCILIATION
+-- ============================================================================
+
+-- Kontrol 9: Record Count Comparison
+-- JOIN işlemleri sonucunda veri kaybı veya
+-- kayıt çoğalması olup olmadığını kontrol ediyoruz.
+--
+-- Ürünler için yalnızca güncel kayıtları karşılaştırıyoruz.
+-- Beklenen sonuç: Silver ve Gold kayıt sayıları eşit.
+
+SELECT
+    'Customers' AS entity,
+    (SELECT COUNT(*) FROM silver.crm_cust_info)
+        AS silver_count,
+    (SELECT COUNT(*) FROM gold.dim_customers)
+        AS gold_count
+
+UNION ALL
+
+SELECT
+    'Current Products',
+    (SELECT COUNT(*) FROM silver.crm_prd_info
+     WHERE prd_end_dt IS NULL),
+    (SELECT COUNT(*) FROM gold.dim_products)
+
+UNION ALL
+
+SELECT
+    'Sales',
+    (SELECT COUNT(*) FROM silver.crm_sales_details),
+    (SELECT COUNT(*) FROM gold.fact_sales);
+
+
+-- Kontrol 10: Data Reconciliation
+-- Silver ve Gold katmanlarındaki toplam satış tutarlarını
+-- ve satış miktarlarını karşılaştırıyoruz.
+-- JOIN işlemleri sonucunda bu değerler değişmemelidir.
+-- BIGINT kullanarak toplam hesaplamalarında taşma riskini azaltıyoruz.
+-- Beklenen sonuç: Her iki katmandaki değerler eşit.
+
+SELECT
+    'Silver' AS layer,
+    SUM(CAST(sls_sales AS BIGINT)) AS total_sales,
+    SUM(CAST(sls_quantity AS BIGINT)) AS total_quantity
+FROM silver.crm_sales_details
+
+UNION ALL
+
+SELECT
+    'Gold',
+    SUM(CAST(sales_amount AS BIGINT)),
+    SUM(CAST(quantity AS BIGINT))
+FROM gold.fact_sales;
+
+
+/*
+===============================================================================
+GOLD LAYER - DATA QUALITY SUMMARY
+===============================================================================
+
+Validation Date: 2026-12-31
+
+Record Counts:
+    Customers        : 18484
+    Current Products : 295
+    Sales            : 60398
+
+Data Reconciliation:
+    Total Sales      : 29356250
+    Total Quantity   : 60423
+
+Data Quality Findings:
+    - 16 geçersiz doğum tarihi NULL olarak düzeltilmiştir.
+    - 1 müşterinin ERP sisteminde karşılığı bulunmamaktadır.
+    - 17 eksik doğum tarihi bilinçli olarak korunmuştur.
+    - 19 eksik sipariş tarihi Silver katmanında NULL yapılmıştır.
+    - 7 ürünün kategori eşleşme problemi giderilmiştir.
+    - CO_PE kategori kodu CO_PD olarak standartlaştırılmıştır.
+	 
+Final Validation:
+    - Referential Integrity     : PASSED
+    - Record Count Comparison   : PASSED
+    - Data Reconciliation       : PASSED
+    - Product Category Mapping  : PASSED
+
+===============================================================================
+*/
