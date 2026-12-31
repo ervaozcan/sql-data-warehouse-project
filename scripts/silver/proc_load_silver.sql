@@ -23,7 +23,7 @@ Parametreler:
     Herhangi bir parametre almamaktadır.
 
 Kullanım:
-    EXEC silver.load_silver;
+      
 ===============================================================================
 */
 
@@ -121,63 +121,89 @@ BEGIN
         PRINT '>> -------------';
 
 		-- ============================================================
-		-- Loading silver.crm_prd_info
-		-- ============================================================
+        -- ============================================================
+        -- Loading silver.crm_prd_info
+        -- ============================================================
 
-		-- Ürün anahtarından kategori ID'sini ve ürün kodunu ayrıştırıyoruz.
-		-- Eksik ürün maliyetlerini 0 olarak belirliyoruz.
-		-- Ürün grubu kodlarını okunabilir değerlere dönüştürüyoruz.
-		-- Başlangıç tarihini DATE veri tipine dönüştürüyoruz.
-		-- Bir sonraki ürün kaydının başlangıç tarihinden yararlanarak
-		-- mevcut ürün kaydının bitiş tarihini hesaplıyoruz.
+        -- Ürün anahtarından kategori ID'sini ve ürün kodunu ayrıştırıyoruz.
+        -- CRM ve ERP sistemleri arasındaki kategori kodlarını standartlaştırıyoruz.
+        -- CO_PE kategori kodunu CO_PD olarak düzeltiyoruz.
+        -- Eksik ürün maliyetlerini 0 olarak belirliyoruz.
+        -- Ürün grubu kodlarını okunabilir değerlere dönüştürüyoruz.
+        -- Başlangıç tarihini DATE veri tipine dönüştürüyoruz.
+        -- Bir sonraki ürün kaydının başlangıç tarihinden yararlanarak
+        -- mevcut ürün kaydının bitiş tarihini hesaplıyoruz.
 
-		SET @start_time = GETDATE();
+        SET @start_time = GETDATE();
 
-		PRINT '>> Truncating Table: silver.crm_prd_info';
-		TRUNCATE TABLE silver.crm_prd_info;
+        PRINT '>> Truncating Table: silver.crm_prd_info';
+        TRUNCATE TABLE silver.crm_prd_info;
 
-		PRINT '>> Inserting Data Into: silver.crm_prd_info';
+        PRINT '>> Inserting Data Into: silver.crm_prd_info';
 
-		INSERT INTO silver.crm_prd_info (
-			prd_id,
-			cat_id,
-			prd_key,
-			prd_nm,
-			prd_cost,
-			prd_line,
-			prd_start_dt,
-			prd_end_dt
-		)
+        INSERT INTO silver.crm_prd_info (
+            prd_id,
+            cat_id,
+            prd_key,
+            prd_nm,
+            prd_cost,
+            prd_line,
+            prd_start_dt,
+            prd_end_dt
+        )
 
-		SELECT
-			prd_id,
-			REPLACE(SUBSTRING(prd_key, 1, 5), '-', '_') AS cat_id, -- Extract category ID
-			SUBSTRING(prd_key, 7, LEN(prd_key)) AS prd_key,        -- Extract product key
-			prd_nm,
-			ISNULL(prd_cost, 0) AS prd_cost, -- Ürün maliyeti NULL ise 0 olarak belirliyoruz.
-			CASE 
-				WHEN UPPER(TRIM(prd_line)) = 'M' THEN 'Mountain'
-				WHEN UPPER(TRIM(prd_line)) = 'R' THEN 'Road'
-				WHEN UPPER(TRIM(prd_line)) = 'S' THEN 'Other Sales'
-				WHEN UPPER(TRIM(prd_line)) = 'T' THEN 'Touring'
-				ELSE 'n/a'
-			END AS prd_line, -- Map product line codes to descriptive values
-			
-			 -- Tarih bilgisindeki saat kısmını kaldırıyoruz.
-			CAST(prd_start_dt AS DATE) AS prd_start_dt,
-			-- LEAD ile aynı ürünün bir sonraki başlangıç tarihini alıyoruz.
-			-- Bu tarihten bir gün çıkararak mevcut kaydın bitiş tarihini buluyoruz.
-			-- Sonraki kayıt bulunmuyorsa bitiş tarihi NULL kalır. 
-			CAST(
-				DATEADD(
-					DAY, -1,
-					LEAD(prd_start_dt) OVER (
-						PARTITION BY prd_key
-						ORDER BY prd_start_dt
-					)
-				) AS DATE
-			) AS prd_end_dt
-		FROM bronze.crm_prd_info;
+        SELECT
+            prd_id,
+
+            -- Ürün anahtarının ilk 5 karakterinden kategori ID'sini alıyoruz.
+            -- Tire karakterlerini alt çizgiye dönüştürüyoruz.
+            -- Quality Check sonucunda CRM sistemindeki CO_PE kodunun
+            -- ERP sistemindeki CO_PD koduyla eşleşmediğini tespit ettik.
+            -- Her iki kod da pedal ürünlerini ifade ettiği için
+            -- CO_PE kodunu CO_PD olarak standartlaştırıyoruz.
+            -- Diğer kategori kodlarını değiştirmiyoruz.
+
+            CASE
+                WHEN REPLACE(SUBSTRING(prd_key, 1, 5), '-', '_') = 'CO_PE'
+                    THEN 'CO_PD'
+                ELSE REPLACE(SUBSTRING(prd_key, 1, 5), '-', '_')
+            END AS cat_id,
+
+            -- Kategori kodunu çıkararak ürünün kendi kodunu alıyoruz.
+            SUBSTRING(prd_key, 7, LEN(prd_key)) AS prd_key,
+
+            prd_nm,
+
+            -- Ürün maliyeti NULL ise 0 olarak belirliyoruz.
+            ISNULL(prd_cost, 0) AS prd_cost,
+
+            -- Ürün grubu kodlarını okunabilir değerlere dönüştürüyoruz.
+            -- Tanımlanamayan veya NULL değerleri n/a olarak belirliyoruz.
+            CASE
+                WHEN UPPER(TRIM(prd_line)) = 'M' THEN 'Mountain'
+                WHEN UPPER(TRIM(prd_line)) = 'R' THEN 'Road'
+                WHEN UPPER(TRIM(prd_line)) = 'S' THEN 'Other Sales'
+                WHEN UPPER(TRIM(prd_line)) = 'T' THEN 'Touring'
+                ELSE 'n/a'
+            END AS prd_line,
+
+            -- Tarih bilgisindeki saat kısmını kaldırıyoruz.
+            CAST(prd_start_dt AS DATE) AS prd_start_dt,
+
+            -- LEAD ile aynı ürünün bir sonraki başlangıç tarihini alıyoruz.
+            -- Bu tarihten bir gün çıkararak mevcut kaydın bitiş tarihini buluyoruz.
+            -- Sonraki kayıt bulunmuyorsa bitiş tarihi NULL kalır.
+            CAST(
+                DATEADD(
+                    DAY, -1,
+                    LEAD(prd_start_dt) OVER (
+                        PARTITION BY prd_key
+                        ORDER BY prd_start_dt
+                    )
+                ) AS DATE
+            ) AS prd_end_dt
+
+        FROM bronze.crm_prd_info;
 
         SET @end_time = GETDATE();
 
